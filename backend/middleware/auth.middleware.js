@@ -1,20 +1,20 @@
-const jwt = require('jsonwebtoken');
+const { verifyAccessToken } = require('../utils/jwt');
 
 /**
  * Middleware to authenticate requests via httpOnly cookie JWT.
- * Never sends the token in the response body — always via Set-Cookie.
+ * Enforces explicit algorithm, issuer, audience, expiration, and tokenType checks.
  */
 const authenticate = (req, res, next) => {
-  const token = req.cookies.accessToken;
+  const token = req.cookies?.accessToken;
 
   if (!token) {
     return res.status(401).json({ error: 'Authentication required' });
   }
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const decoded = verifyAccessToken(token);
     req.user = decoded;
-    next();
+    return next();
   } catch (error) {
     if (error.name === 'TokenExpiredError') {
       // Client interceptor will call /api/auth/refresh and retry
@@ -29,18 +29,18 @@ const authenticate = (req, res, next) => {
  * but allows guest requests through if not.
  */
 const optionalAuth = (req, res, next) => {
-  const token = req.cookies.accessToken;
+  const token = req.cookies?.accessToken;
   if (!token) {
     return next();
   }
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const decoded = verifyAccessToken(token);
     req.user = decoded;
   } catch {
     // Silently continue for guests with expired or invalid tokens
   }
-  next();
+  return next();
 };
 
 module.exports = { authenticate, optionalAuth };

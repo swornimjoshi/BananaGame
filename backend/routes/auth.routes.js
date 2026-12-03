@@ -1,9 +1,23 @@
 const express = require('express');
 const { body } = require('express-validator');
 const router = express.Router();
-const { register, login, logout, refresh, me } = require('../controllers/auth.controller');
+const {
+  getCsrfToken,
+  register,
+  login,
+  logout,
+  refresh,
+  changePassword,
+  me,
+} = require('../controllers/auth.controller');
 const { authenticate } = require('../middleware/auth.middleware');
-const { authLimiter } = require('../middleware/rateLimiter');
+const {
+  authLimiter,
+  refreshLimiter,
+  passwordResetLimiter,
+} = require('../middleware/rateLimiter');
+
+router.get('/csrf-token', getCsrfToken);
 
 router.post(
   '/register',
@@ -34,7 +48,21 @@ router.post(
 );
 
 router.post('/logout', logout);
-router.post('/refresh', refresh);
+router.post('/refresh', refreshLimiter, refresh);
+
+router.post(
+  '/change-password',
+  authenticate,
+  passwordResetLimiter,
+  [
+    body('currentPassword').notEmpty().withMessage('Current password required'),
+    body('newPassword')
+      .isLength({ min: 8 })
+      .withMessage('New password must be at least 8 characters'),
+  ],
+  changePassword
+);
+
 router.get('/me', authenticate, me);
 
 module.exports = router;

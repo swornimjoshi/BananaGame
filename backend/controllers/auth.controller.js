@@ -1,49 +1,48 @@
 const bcrypt = require('bcryptjs');
-const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
+const { v4: uuidv4 } = require('uuid');
 const { pool } = require('../config/db');
 const { validationResult } = require('express-validator');
+const {
+  signAccessToken,
+  signRefreshToken,
+  verifyRefreshToken,
+} = require('../utils/jwt');
+const {
+  REFRESH_MAX_AGE_MS,
+  setAuthCookies,
+  clearAuthCookies,
+  clearCsrfCookie,
+} = require('../utils/cookies');
+const { issueCsrfToken } = require('../middleware/csrf.middleware');
 
 const AVATAR_OPTIONS = ['🍌', '🐒', '🦍', '🌴', '🦁', '🐯', '🦊', '🐸', '🐧', '🦄', '🎮', '🏆', '⭐', '🔥', '💎'];
+// Pre-computed dummy hash for timing-safe login comparison when user does not exist
+const DUMMY_BCRYPT_HASH = '$2a$12$C6UzMDM.H6dfI/f/IKcEe.W0fQ8zA1l3mL1pB8p5dU1X6z5X0x4eW';
 
-/**
- * Generate access + refresh JWT pair.
- * Access token: 15 min (stored in httpOnly cookie)
- * Refresh token: 7 days (hashed and stored in DB)
- */
-const generateTokens = (userId) => {
-  const accessToken = jwt.sign(
-    { userId },
-    process.env.JWT_SECRET,
-    { expiresIn: process.env.JWT_EXPIRES_IN || '15m' }
-  );
-  const refreshToken = jwt.sign(
-    { userId, type: 'refresh' },
-    process.env.JWT_REFRESH_SECRET,
-    { expiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '7d' }
-  );
-  return { accessToken, refreshToken };
-};
-
-/** SHA-256 hash — used to store refresh tokens in DB (not bcrypt, tokens need exact match) */
+/** SHA-256 hash — used to store refresh tokens in DB (tokens require exact lookup) */
 const hashToken = (token) =>
   crypto.createHash('sha256').update(token).digest('hex');
 
-/** Set httpOnly, Secure cookies — never accessible from JS */
-const setTokenCookies = (res, accessToken, refreshToken) => {
-  const isProd = process.env.NODE_ENV === 'production';
-  const base = {
-    httpOnly: true,
-    secure: isProd,
-    sameSite: isProd ? 'none' : 'lax',
-  };
-  res.cookie('accessToken', accessToken, { ...base, maxAge: 15 * 60 * 1000 });
-  res.cookie('refreshToken', refreshToken, { ...base, maxAge: 7 * 24 * 60 * 60 * 1000 });
+const issueSessionTokens = async (conn, userId, familyId = uuidv4()) => {
+  const accessToken = signAccessToken(userId);
+  const refreshToken = signRefreshToken(userId, familyId);
+  const expiresAt = new Date(Date.now() + REFRESH_MAX_AGE_MS);
+
+  await conn.execute(
+    `INSERT INTO refresh_tokens (user_id, token_hash, family_id, expires_at)
+     VALUES (?, ?, ?, ?)`,
+    [userId, hashToken(refreshToken), familyId, expiresAt]
+  );
+
+  return { accessToken, refreshToken, familyId };
 };
 
-const clearTokenCookies = (res) => {
-  res.clearCookie('accessToken');
-  res.clearCookie('refreshToken');
+// ─── CSRF Token Endpoint ─────────────────────────────────────────────────────
+
+const getCsrfToken = (req, res) => {
+  const csrfToken = issueCsrfToken(req, res);
+  return res.json({ csrfToken });
 };
 
 // ─── Register ────────────────────────────────────────────────────────────────
@@ -69,23 +68,17 @@ const register = async (req, res, next) => {
       );
 
       const userId = result.insertId;
-
-      // Create empty stats row
       await conn.execute('INSERT INTO user_stats (user_id) VALUES (?)', [userId]);
 
+      const { accessToken, refreshToken } = await issueSessionTokens(conn, userId);
       await conn.commit();
 
-      const { accessToken, refreshToken } = generateTokens(userId);
-      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-      await pool.execute(
-        'INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES (?, ?, ?)',
-        [userId, hashToken(refreshToken), expiresAt]
-      );
-
-      setTokenCookies(res, accessToken, refreshToken);
+      setAuthCookies(res, accessToken, refreshToken);
+      const csrfToken = issueCsrfToken(req, res, { forceRotate: true });
 
       return res.status(201).json({
         message: 'Registration successful',
+        csrfToken,
         user: {
           id: userId,
           username: username.toLowerCase(),
@@ -101,7 +94,7 @@ const register = async (req, res, next) => {
       conn.release();
     }
   } catch (error) {
-    next(error);
+    return next(error);
   }
 };
 
@@ -122,7 +115,8 @@ const login = async (req, res, next) => {
     );
 
     if (rows.length === 0) {
-      // Generic message — don't reveal whether email exists
+      // Perform dummy bcrypt compare to avoid email-enumeration timing side channel
+      await bcrypt.compare(password, DUMMY_BCRYPT_HASH);
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
@@ -132,27 +126,34 @@ const login = async (req, res, next) => {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
-    const { accessToken, refreshToken } = generateTokens(user.id);
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-    await pool.execute(
-      'INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES (?, ?, ?)',
-      [user.id, hashToken(refreshToken), expiresAt]
-    );
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const { accessToken, refreshToken } = await issueSessionTokens(conn, user.id);
+      await conn.commit();
 
-    setTokenCookies(res, accessToken, refreshToken);
+      setAuthCookies(res, accessToken, refreshToken);
+      const csrfToken = issueCsrfToken(req, res, { forceRotate: true });
 
-    return res.json({
-      message: 'Login successful',
-      user: {
-        id: user.id,
-        username: user.username,
-        email: user.email,
-        displayName: user.display_name,
-        avatar: user.avatar,
-      },
-    });
+      return res.json({
+        message: 'Login successful',
+        csrfToken,
+        user: {
+          id: user.id,
+          username: user.username,
+          email: user.email,
+          displayName: user.display_name,
+          avatar: user.avatar,
+        },
+      });
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
   } catch (error) {
-    next(error);
+    return next(error);
   }
 };
 
@@ -160,59 +161,220 @@ const login = async (req, res, next) => {
 
 const logout = async (req, res, next) => {
   try {
-    const token = req.cookies.refreshToken;
+    const token = req.cookies?.refreshToken;
     if (token) {
-      await pool.execute('DELETE FROM refresh_tokens WHERE token_hash = ?', [hashToken(token)]);
+      const tokenHash = hashToken(token);
+      const conn = await pool.getConnection();
+      try {
+        await conn.beginTransaction();
+        const [rows] = await conn.execute(
+          'SELECT family_id FROM refresh_tokens WHERE token_hash = ? FOR UPDATE',
+          [tokenHash]
+        );
+        if (rows.length > 0) {
+          await conn.execute(
+            `UPDATE refresh_tokens
+             SET revoked_at = COALESCE(revoked_at, NOW()),
+                 revocation_reason = COALESCE(revocation_reason, 'logout')
+             WHERE family_id = ? AND revoked_at IS NULL`,
+            [rows[0].family_id]
+          );
+        }
+        await conn.commit();
+      } catch (err) {
+        await conn.rollback();
+        throw err;
+      } finally {
+        conn.release();
+      }
     }
-    clearTokenCookies(res);
+
+    clearAuthCookies(res);
+    clearCsrfCookie(res);
     return res.json({ message: 'Logged out successfully' });
   } catch (error) {
-    next(error);
+    clearAuthCookies(res);
+    clearCsrfCookie(res);
+    return next(error);
   }
 };
 
-// ─── Refresh ──────────────────────────────────────────────────────────────────
+// ─── Refresh (with Rotation & Reuse Detection) ───────────────────────────────
 
 const refresh = async (req, res, next) => {
   try {
-    const token = req.cookies.refreshToken;
+    const token = req.cookies?.refreshToken;
     if (!token) {
       return res.status(401).json({ error: 'Refresh token required' });
     }
 
     let decoded;
     try {
-      decoded = jwt.verify(token, process.env.JWT_REFRESH_SECRET);
+      decoded = verifyRefreshToken(token);
     } catch {
-      clearTokenCookies(res);
+      clearAuthCookies(res);
       return res.status(401).json({ error: 'Invalid refresh token' });
     }
 
     const tokenHash = hashToken(token);
-    const [rows] = await pool.execute(
-      'SELECT id FROM refresh_tokens WHERE token_hash = ? AND user_id = ? AND expires_at > NOW()',
-      [tokenHash, decoded.userId]
-    );
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
 
-    if (rows.length === 0) {
-      clearTokenCookies(res);
-      return res.status(401).json({ error: 'Refresh token expired or revoked' });
+      const [rows] = await conn.execute(
+        `SELECT id, user_id, family_id, revoked_at, expires_at
+         FROM refresh_tokens
+         WHERE token_hash = ?
+         FOR UPDATE`,
+        [tokenHash]
+      );
+
+      if (rows.length === 0) {
+        // If decoded contained a familyId from a forged/evicted token, revoke that family defensively
+        await conn.execute(
+          `UPDATE refresh_tokens
+           SET revoked_at = NOW(), revocation_reason = 'unknown_token_family_revoke'
+           WHERE family_id = ? AND user_id = ? AND revoked_at IS NULL`,
+          [decoded.familyId, decoded.userId]
+        );
+        await conn.commit();
+        clearAuthCookies(res);
+        return res.status(401).json({ error: 'Refresh token invalid or revoked', code: 'TOKEN_REVOKED' });
+      }
+
+      const tokenRecord = rows[0];
+
+      if (Number(tokenRecord.user_id) !== Number(decoded.userId)) {
+        await conn.rollback();
+        clearAuthCookies(res);
+        return res.status(401).json({ error: 'Invalid refresh token ownership' });
+      }
+
+      // Reuse detection: token was already rotated or revoked!
+      if (tokenRecord.revoked_at !== null) {
+        await conn.execute(
+          `UPDATE refresh_tokens
+           SET revoked_at = NOW(), revocation_reason = 'reuse_detected'
+           WHERE family_id = ? AND revoked_at IS NULL`,
+          [tokenRecord.family_id]
+        );
+        await conn.commit();
+        clearAuthCookies(res);
+        return res.status(401).json({
+          error: 'Refresh token reuse detected. Session revoked for security.',
+          code: 'TOKEN_REUSE_DETECTED',
+        });
+      }
+
+      // Expiration check
+      if (new Date(tokenRecord.expires_at).getTime() <= Date.now()) {
+        await conn.execute(
+          `UPDATE refresh_tokens
+           SET revoked_at = NOW(), revocation_reason = 'expired'
+           WHERE id = ?`,
+          [tokenRecord.id]
+        );
+        await conn.commit();
+        clearAuthCookies(res);
+        return res.status(401).json({ error: 'Refresh token expired', code: 'REFRESH_EXPIRED' });
+      }
+
+      // Rotate: mark current token revoked with replaced_by_hash and issue new pair in same family
+      const accessToken = signAccessToken(decoded.userId);
+      const newRefresh = signRefreshToken(decoded.userId, tokenRecord.family_id);
+      const newHash = hashToken(newRefresh);
+      const newExpiresAt = new Date(Date.now() + REFRESH_MAX_AGE_MS);
+
+      await conn.execute(
+        `UPDATE refresh_tokens
+         SET revoked_at = NOW(), replaced_by_hash = ?, revocation_reason = 'rotated'
+         WHERE id = ?`,
+        [newHash, tokenRecord.id]
+      );
+
+      await conn.execute(
+        `INSERT INTO refresh_tokens (user_id, token_hash, family_id, expires_at)
+         VALUES (?, ?, ?, ?)`,
+        [decoded.userId, newHash, tokenRecord.family_id, newExpiresAt]
+      );
+
+      await conn.commit();
+
+      setAuthCookies(res, accessToken, newRefresh);
+      const csrfToken = issueCsrfToken(req, res);
+      return res.json({ message: 'Tokens refreshed', csrfToken });
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// ─── Change Password (Authenticated Reset + Session Revocation) ───────────────
+
+const changePassword = async (req, res, next) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ errors: errors.array() });
     }
 
-    // Rotate: delete old token, issue new pair
-    await pool.execute('DELETE FROM refresh_tokens WHERE token_hash = ?', [tokenHash]);
+    const { currentPassword, newPassword } = req.body;
+    if (currentPassword === newPassword) {
+      return res.status(400).json({ error: 'New password must differ from current password' });
+    }
 
-    const { accessToken, refreshToken: newRefresh } = generateTokens(decoded.userId);
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-    await pool.execute(
-      'INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES (?, ?, ?)',
-      [decoded.userId, hashToken(newRefresh), expiresAt]
-    );
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
 
-    setTokenCookies(res, accessToken, newRefresh);
-    return res.json({ message: 'Tokens refreshed' });
+      const [rows] = await conn.execute(
+        'SELECT id, password_hash FROM users WHERE id = ? FOR UPDATE',
+        [req.user.userId]
+      );
+
+      if (rows.length === 0) {
+        await conn.rollback();
+        return res.status(404).json({ error: 'User not found' });
+      }
+
+      const valid = await bcrypt.compare(currentPassword, rows[0].password_hash);
+      if (!valid) {
+        await conn.rollback();
+        return res.status(401).json({ error: 'Current password is incorrect' });
+      }
+
+      const newHash = await bcrypt.hash(newPassword, 12);
+      await conn.execute('UPDATE users SET password_hash = ? WHERE id = ?', [newHash, req.user.userId]);
+
+      // Revoke all active refresh token families for this user
+      await conn.execute(
+        `UPDATE refresh_tokens
+         SET revoked_at = NOW(), revocation_reason = 'password_changed'
+         WHERE user_id = ? AND revoked_at IS NULL`,
+        [req.user.userId]
+      );
+
+      // Issue a fresh session token family for the current user
+      const { accessToken, refreshToken } = await issueSessionTokens(conn, req.user.userId);
+      await conn.commit();
+
+      setAuthCookies(res, accessToken, refreshToken);
+      const csrfToken = issueCsrfToken(req, res, { forceRotate: true });
+
+      return res.json({ message: 'Password updated and prior sessions revoked', csrfToken });
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
   } catch (error) {
-    next(error);
+    return next(error);
   }
 };
 
@@ -237,8 +399,18 @@ const me = async (req, res, next) => {
       createdAt: u.created_at,
     });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 };
 
-module.exports = { register, login, logout, refresh, me, AVATAR_OPTIONS };
+module.exports = {
+  getCsrfToken,
+  register,
+  login,
+  logout,
+  refresh,
+  changePassword,
+  me,
+  AVATAR_OPTIONS,
+  hashToken,
+};
