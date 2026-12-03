@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { useAuth } from '../context/AuthContext';
 import api from '../api/axios';
@@ -25,16 +25,20 @@ const Register = () => {
     '🍌', '🐒', '🦍', '🌴', '🦁', '🐯', '🦊', '🐸', '🐧', '🦄', '🎮', '🏆', '⭐', '🔥', '💎'
   ]);
 
-  if (user) {
-    navigate('/game', { replace: true });
-    return null;
-  }
-
   useEffect(() => {
+    if (user) return undefined;
+    let mounted = true;
     api.get('/profile/avatars')
-      .then(({ data }) => setAvatars(data.avatars))
+      .then(({ data }) => {
+        if (mounted && Array.isArray(data?.avatars)) setAvatars(data.avatars);
+      })
       .catch(() => {});
-  }, []);
+    return () => { mounted = false; };
+  }, [user]);
+
+  if (user) {
+    return <Navigate to="/game" replace />;
+  }
 
   // Compute password strength score (0-4)
   const getPasswordStrength = (pwd) => {

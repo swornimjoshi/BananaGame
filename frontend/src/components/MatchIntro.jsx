@@ -1,40 +1,67 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Zap } from 'lucide-react';
 import Mascot from './Mascot';
 
 /**
  * Arcade Match Countdown Component (3... 2... 1... SOLVE! ⚡)
- * Inspired by competitive arcade duel arenas.
+ * Uses Date.now() timestamp timing and a ref guard to guarantee onComplete fires once.
  * Spacebar, Enter, or Click immediately skips.
  */
 const MatchIntro = ({ onComplete }) => {
   const [count, setCount] = useState(3);
+  const completedRef = useRef(false);
+  const finishTimeoutRef = useRef(null);
+  const intervalRef = useRef(null);
+
+  const completeOnce = useCallback(() => {
+    if (completedRef.current) return;
+    completedRef.current = true;
+    if (intervalRef.current) {
+      clearInterval(intervalRef.current);
+      intervalRef.current = null;
+    }
+    if (finishTimeoutRef.current) {
+      clearTimeout(finishTimeoutRef.current);
+      finishTimeoutRef.current = null;
+    }
+    onComplete();
+  }, [onComplete]);
 
   useEffect(() => {
+    const startMs = Date.now();
+    const stepMs = 700;
+
     const handleKey = (e) => {
+      if (e.repeat) return;
       if (e.code === 'Space' || e.code === 'Enter') {
-        onComplete();
+        e.preventDefault();
+        completeOnce();
       }
     };
     window.addEventListener('keydown', handleKey);
 
-    const timer = setInterval(() => {
-      setCount((prev) => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          setTimeout(onComplete, 450);
-          return 0; // 'SOLVE!'
+    intervalRef.current = setInterval(() => {
+      const elapsed = Date.now() - startMs;
+      const step = Math.floor(elapsed / stepMs);
+      const nextCount = Math.max(0, 3 - step);
+      setCount(nextCount);
+
+      if (nextCount === 0) {
+        clearInterval(intervalRef.current);
+        intervalRef.current = null;
+        if (!finishTimeoutRef.current) {
+          finishTimeoutRef.current = setTimeout(completeOnce, 450);
         }
-        return prev - 1;
-      });
-    }, 700);
+      }
+    }, 100);
 
     return () => {
-      clearInterval(timer);
+      if (intervalRef.current) clearInterval(intervalRef.current);
+      if (finishTimeoutRef.current) clearTimeout(finishTimeoutRef.current);
       window.removeEventListener('keydown', handleKey);
     };
-  }, [onComplete]);
+  }, [completeOnce]);
 
   const labels = {
     3: 'READY!',
@@ -46,7 +73,7 @@ const MatchIntro = ({ onComplete }) => {
   return (
     <div
       className="match-intro-backdrop"
-      onClick={onComplete}
+      onClick={completeOnce}
       role="dialog"
       aria-modal="true"
       aria-label="Match countdown"
@@ -71,7 +98,7 @@ const MatchIntro = ({ onComplete }) => {
         </AnimatePresence>
 
         <p className="countdown-skip-hint">
-          Click or press <kbd>Space</kbd> to skip intro
+          Click or press <kbd>Space</kbd> or <kbd>Enter</kbd> to skip intro
         </p>
       </div>
     </div>
@@ -79,4 +106,3 @@ const MatchIntro = ({ onComplete }) => {
 };
 
 export default MatchIntro;
-

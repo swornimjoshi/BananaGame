@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link, useNavigate, useLocation } from 'react-router-dom';
+import { Link, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { useAuth } from '../context/AuthContext';
 import { Eye, EyeOff, LogIn, ArrowRight } from 'lucide-react';
@@ -19,8 +19,7 @@ const Login = () => {
   const [errors, setErrors] = useState({});
 
   if (user) {
-    navigate(location.state?.from || '/game', { replace: true });
-    return null;
+    return <Navigate to={location.state?.from || '/game'} replace />;
   }
 
   const validate = () => {

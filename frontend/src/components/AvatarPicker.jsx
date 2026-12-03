@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X } from 'lucide-react';
 import Button from './Button';
@@ -7,6 +7,15 @@ import Button from './Button';
  * Avatar Picker Modal Component
  */
 const AvatarPicker = ({ open, onClose, avatars = [], selectedAvatar, onSelect }) => {
+  useEffect(() => {
+    if (!open) return undefined;
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   return (

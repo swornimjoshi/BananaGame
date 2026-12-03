@@ -22,7 +22,7 @@ const Game = () => {
   const { user } = useAuth();
   const {
     gameState, currentSession, score, streak, bestStreak,
-    lastResult, timeLeft, isLoading,
+    lastResult, timeLeft, totalTime, isLoading, loadError, clearLoadError,
     gameMode, setGameMode, difficulty, setDifficulty,
     lives, puzzleCount, roundCompleted, revealedSolution,
     hints, eliminatedDigits, isHintLoading, isShaking,
@@ -57,28 +57,95 @@ const Game = () => {
     if (updated) playClickSound();
   };
 
-  // Keyboard navigation support (0-9 for numbers, P/Esc for pause)
-  useEffect(() => {
-    const handler = (e) => {
-      if (gameState === 'playing' && e.key >= '0' && e.key <= '9') {
-        const digit = parseInt(e.key, 10);
-        if (!eliminatedDigits.includes(digit)) {
-          playClickSound();
-          submitAnswer(digit);
-        }
-      } else if (e.key === 'p' || e.key === 'P' || e.key === 'Escape') {
-        if (gameState === 'playing') pauseGame();
-        else if (gameState === 'paused') resumeGame();
-      }
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [gameState, submitAnswer, eliminatedDigits, pauseGame, resumeGame]);
+  const isPlaying = gameState === 'playing';
+  const isPaused = gameState === 'paused';
+  const isAnswering = gameState === 'answering';
+  const isLoaded = isPlaying || isAnswering || isPaused;
+  const showResult = gameState === 'correct' || gameState === 'wrong';
+  const showExpired = gameState === 'expired';
 
-  const handleStartWithIntro = (mode, diff) => {
+  const handleStartWithIntro = useCallback((mode, diff) => {
     setShowMatchIntro(true);
     startNewGame(mode, diff);
-  };
+  }, [startNewGame]);
+
+  // Keyboard navigation & accessibility support (0-9, H for hint, P/Esc for pause, Enter/Space for actions)
+  useEffect(() => {
+    const handler = (e) => {
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+
+      const tag = e.target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      // Let MatchIntro handle Space/Enter exclusively while visible
+      if (showMatchIntro && isPlaying) return;
+
+      const isActionKey = e.key === 'Enter' || e.code === 'Space' || e.key === ' ';
+      const isFocusedButton = tag === 'BUTTON' || tag === 'A';
+
+      if (gameState === 'playing') {
+        if (e.key >= '0' && e.key <= '9') {
+          const digit = parseInt(e.key, 10);
+          if (!eliminatedDigits.includes(digit)) {
+            e.preventDefault();
+            playClickSound();
+            submitAnswer(digit);
+          }
+        } else if (e.key === 'h' || e.key === 'H') {
+          e.preventDefault();
+          requestHint();
+        } else if (e.key === 'p' || e.key === 'P' || e.key === 'Escape') {
+          e.preventDefault();
+          pauseGame();
+        }
+        return;
+      }
+
+      if (gameState === 'paused') {
+        if (e.key === 'p' || e.key === 'P' || e.key === 'Escape' || (isActionKey && !isFocusedButton)) {
+          e.preventDefault();
+          resumeGame();
+        }
+        return;
+      }
+
+      if (roundCompleted && isActionKey && !isFocusedButton) {
+        e.preventDefault();
+        resetToIdle();
+        startNewGame('round');
+        return;
+      }
+
+      if ((showResult || showExpired) && !roundCompleted && isActionKey && !isFocusedButton) {
+        e.preventDefault();
+        startNewGame();
+        return;
+      }
+
+      if (gameState === 'idle' && e.key === 'Enter' && !isFocusedButton) {
+        e.preventDefault();
+        handleStartWithIntro();
+      }
+    };
+
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [
+    gameState,
+    isPlaying,
+    showMatchIntro,
+    eliminatedDigits,
+    roundCompleted,
+    showResult,
+    showExpired,
+    submitAnswer,
+    requestHint,
+    pauseGame,
+    resumeGame,
+    resetToIdle,
+    startNewGame,
+    handleStartWithIntro,
+  ]);
 
   const getMultiplierLabel = () => {
     if (streak >= 10) return '3×';
@@ -86,13 +153,6 @@ const Game = () => {
     if (streak >= 3) return '1.5×';
     return null;
   };
-
-  const isPlaying = gameState === 'playing';
-  const isPaused = gameState === 'paused';
-  const isAnswering = gameState === 'answering';
-  const isLoaded = isPlaying || isAnswering || isPaused;
-  const showResult = gameState === 'correct' || gameState === 'wrong';
-  const showExpired = gameState === 'expired';
 
   return (
     <motion.div
@@ -269,19 +329,34 @@ const Game = () => {
               </div>
 
               {/* Start Playing CTA with Arcade Countdown */}
+              {loadError && (
+                <div className="form-error-banner" role="alert" style={{ marginTop: '1rem' }}>
+                  <span>⚠️ {loadError}</span>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    style={{ marginLeft: '0.75rem' }}
+                    onClick={() => { clearLoadError(); handleStartWithIntro(); }}
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+
               <Button
                 id="start-game-btn"
                 variant="primary"
                 size="lg"
+                disabled={isLoading}
                 onClick={() => handleStartWithIntro()}
                 icon={<Play size={20} />}
                 className="btn-full"
                 style={{ marginTop: '1.25rem' }}
               >
-                Start Playing ({gameMode.toUpperCase()})
+                {isLoading ? 'Starting...' : `Start Playing (${gameMode.toUpperCase()})`}
               </Button>
               <p className="keyboard-hint" style={{ marginTop: '0.8rem' }}>
-                💡 Tip: Press <kbd>P</kbd> or <kbd>Esc</kbd> anytime to Pause!
+                💡 Tip: Press <kbd>Enter</kbd> to Start | <kbd>P</kbd> or <kbd>Esc</kbd> anytime to Pause!
               </p>
             </motion.div>
           )}
@@ -387,7 +462,7 @@ const Game = () => {
               <div className="timer-center">
                 <Timer
                   timeLeft={timeLeft}
-                  totalTime={difficulty === 'easy' ? 45 : difficulty === 'hard' ? 18 : 30}
+                  totalTime={totalTime}
                   isPractice={gameMode === 'practice'}
                 />
               </div>
@@ -421,8 +496,8 @@ const Game = () => {
                   type="button"
                   className={`btn-hint ${hints.length >= 3 ? 'btn-hint-max' : ''}`}
                   onClick={requestHint}
-                  disabled={!isPlaying || isHintLoading || hints.length >= 3}
-                  title={hints.length >= 3 ? 'All 3 hints used' : 'Request hint from Pikachu'}
+                  disabled={!isPlaying || isAnswering || isHintLoading || hints.length >= 3 || showMatchIntro}
+                  title={hints.length >= 3 ? 'All 3 hints used' : 'Request hint from Pikachu (H)'}
                 >
                   <Lightbulb size={16} />
                   <span>
@@ -454,22 +529,25 @@ const Game = () => {
               {/* ── D. 5x2 Touch-Friendly Number Pad (Thumb Zone) ─────── */}
               <NumberPad
                 onPress={submitAnswer}
-                disabled={!isPlaying}
+                disabled={!isPlaying || isAnswering || showMatchIntro}
                 disabledDigits={eliminatedDigits}
               />
               <p className="keyboard-hint" style={{ textAlign: 'center', marginTop: '0.4rem' }}>
-                Press <kbd>0–9</kbd> on keyboard | <kbd>P</kbd> to Pause
+                {isAnswering
+                  ? '⚡ Submitting answer...'
+                  : <>Press <kbd>0–9</kbd> on keyboard | <kbd>H</kbd> Hint | <kbd>P</kbd> Pause</>}
               </p>
             </motion.div>
           )}
 
           {/* Overlays */}
           {isPaused && (
-            <PauseOverlay onResume={resumeGame} onQuit={resetToIdle} />
+            <PauseOverlay key="pause" onResume={resumeGame} onQuit={resetToIdle} />
           )}
 
           {roundCompleted && (
             <RoundSummaryOverlay
+              key="round-summary"
               score={score}
               puzzleCount={puzzleCount}
               onPlayAgain={() => { resetToIdle(); startNewGame('round'); }}
@@ -490,7 +568,7 @@ const Game = () => {
           )}
 
           {showExpired && !roundCompleted && (
-            <ExpiredOverlay onNext={() => startNewGame()} onQuit={resetToIdle} />
+            <ExpiredOverlay key="expired" onNext={() => startNewGame()} onQuit={resetToIdle} />
           )}
         </AnimatePresence>
       </div>
