@@ -2,7 +2,7 @@ const { pool } = require('../config/db');
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-/** Returns 1-based rank of userId in a given period, or null if no games played */
+/** Returns 1-based rank of userId in a given period, or null if no competitive games played */
 const getUserRank = async (userId, period = 'all') => {
   try {
     if (period === 'all') {
@@ -33,6 +33,7 @@ const getUserRank = async (userId, period = 'all') => {
       `SELECT COUNT(id) AS played, COALESCE(SUM(score_earned), 0) AS score
        FROM game_sessions
        WHERE user_id = ?
+         AND mode != 'practice'
          AND answered_at >= ${intervalSQL}
          AND answered_at IS NOT NULL`,
       [userId]
@@ -48,7 +49,9 @@ const getUserRank = async (userId, period = 'all') => {
        FROM (
          SELECT user_id, SUM(score_earned) AS score
          FROM game_sessions
-         WHERE answered_at >= ${intervalSQL} AND answered_at IS NOT NULL
+         WHERE mode != 'practice'
+           AND answered_at >= ${intervalSQL}
+           AND answered_at IS NOT NULL
          GROUP BY user_id
        ) t
        WHERE score > ?`,
@@ -69,8 +72,8 @@ const getLeaderboard = async (req, res, next) => {
 
     const validPeriods = ['all', 'daily', 'weekly'];
     const safePeriod = validPeriods.includes(period) ? period : 'all';
-    const limitInt = Math.min(Math.max(parseInt(limit) || 20, 1), 50);
-    const pageInt = Math.max(parseInt(page) || 1, 1);
+    const limitInt = Math.min(Math.max(parseInt(limit, 10) || 20, 1), 50);
+    const pageInt = Math.max(parseInt(page, 10) || 1, 1);
     const offset = (pageInt - 1) * limitInt;
 
     let rows;
@@ -118,6 +121,7 @@ const getLeaderboard = async (req, res, next) => {
          FROM users u
          INNER JOIN game_sessions gs
            ON u.id = gs.user_id
+           AND gs.mode != 'practice'
            AND gs.answered_at >= ${intervalSQL}
            AND gs.answered_at IS NOT NULL
          GROUP BY u.id
@@ -128,7 +132,6 @@ const getLeaderboard = async (req, res, next) => {
       );
     }
 
-    // My rank (optional — user may not be logged in on this route, but authenticate is applied)
     const myRank = req.user ? await getUserRank(req.user.userId, safePeriod) : null;
 
     const leaderboard = rows.map((row, i) => ({
@@ -146,7 +149,7 @@ const getLeaderboard = async (req, res, next) => {
 
     return res.json({ leaderboard, myRank, period: safePeriod, page: pageInt, limit: limitInt });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 };
 
@@ -172,7 +175,7 @@ const getMyRank = async (req, res, next) => {
       period: safePeriod,
     });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 };
 

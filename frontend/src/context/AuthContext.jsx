@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import api from '../api/axios';
+import api, { clearCachedCsrfToken, ensureCsrfToken } from '../api/axios';
 
 const AuthContext = createContext(null);
 
@@ -7,9 +7,10 @@ export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  // On mount, try to restore session from cookie
+  // On mount, bootstrap CSRF token and try to restore session from httpOnly cookie
   const fetchMe = useCallback(async () => {
     try {
+      await ensureCsrfToken().catch(() => null);
       const { data } = await api.get('/auth/me');
       setUser(data);
     } catch {
@@ -39,12 +40,13 @@ export const AuthProvider = ({ children }) => {
     try {
       await api.post('/auth/logout');
     } finally {
+      clearCachedCsrfToken();
       setUser(null);
     }
   };
 
   const updateUser = (updates) => {
-    setUser((prev) => ({ ...prev, ...updates }));
+    setUser((prev) => (prev ? { ...prev, ...updates } : prev));
   };
 
   return (

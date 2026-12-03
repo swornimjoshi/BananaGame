@@ -22,10 +22,12 @@ const ResultOverlay = ({
   revealedSolution
 }) => {
   const isCorrect = result?.correct;
+  const isPractice = Boolean(result?.isPractice) || result?.gameMode === 'practice';
   const breakdown = result?.breakdown;
   const [showBreakdown, setShowBreakdown] = useState(false);
 
-  const gradeInfo = getGradeTier(result?.scoreEarned || 0, isCorrect);
+  const effectiveDisplayPoints = isPractice ? (result?.practicePoints || 0) : (result?.scoreEarned || 0);
+  const gradeInfo = getGradeTier(effectiveDisplayPoints, isCorrect);
 
   return (
     <div className="overlay-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="result-heading">
@@ -71,7 +73,16 @@ const ResultOverlay = ({
         </div>
 
         {/* Score Display (Correct) */}
-        {isCorrect && result?.scoreEarned > 0 && (
+        {isCorrect && isPractice && (
+          <div className="result-score-box">
+            <div className="result-score">+{result?.practicePoints || 100} practice pts</div>
+            <p className="mistake-note" style={{ marginTop: '0.25rem' }}>
+              🌱 Practice Mode — competitive score and leaderboard remain unchanged.
+            </p>
+          </div>
+        )}
+
+        {isCorrect && !isPractice && result?.scoreEarned > 0 && (
           <div className="result-score-box">
             <div className="result-score">+{result.scoreEarned} pts</div>
 
