@@ -84,6 +84,10 @@ const PlayerModal = ({ username, onClose }) => {
 
   useEffect(() => {
     let isMounted = true;
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleEsc);
     api.get(`/profile/${username}`)
       .then(({ data }) => {
         if (isMounted) setProfile(data);
@@ -92,8 +96,11 @@ const PlayerModal = ({ username, onClose }) => {
       .finally(() => {
         if (isMounted) setLoading(false);
       });
-    return () => { isMounted = false; };
-  }, [username]);
+    return () => {
+      isMounted = false;
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [username, onClose]);
 
   return (
     <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-labelledby="modal-player-name">
