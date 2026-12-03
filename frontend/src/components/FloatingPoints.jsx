@@ -32,3 +32,4 @@ const FloatingPoints = ({ points, combo = 1, isSpeed = false }) => {
 };
 
 export default FloatingPoints;
+
