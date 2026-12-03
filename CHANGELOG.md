@@ -24,4 +24,6 @@ All notable changes to Banana Math Challenge are documented in this file.
 - Improved keyboard shortcuts, modal `Escape` handling, and React listener/timer cleanup.
 - Added comprehensive `.gitignore`, `.gitattributes`, and automated backend/frontend test suites.
 
+### Verification
 - Security audit verified: CSRF, HS256 JWT claims, cookie clearing, refresh reuse detection.
+- Automated test suite verified: 14 backend tests + 5 frontend Vitest tests passing.
