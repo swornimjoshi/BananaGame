@@ -32,3 +32,4 @@ Object.defineProperty(navigator, 'vibrate', {
   writable: true,
   value: vi.fn(),
 });
+

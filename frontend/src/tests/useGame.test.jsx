@@ -190,3 +190,4 @@ describe('useGame concurrency, timestamp timer, and Practice Mode isolation', ()
     expect(result.current.lastResult.practicePoints).toBe(100);
   });
 });
+
