@@ -76,7 +76,7 @@ const getMyProfile = async (req, res, next) => {
 
     // Recent 15 games
     const [history] = await pool.execute(
-      `SELECT id, question_image_url, is_correct, answer_given, score_earned,
+      `SELECT id, mode, difficulty, question_image_url, is_correct, answer_given, score_earned,
               time_taken_ms, started_at, answered_at
        FROM game_sessions
        WHERE user_id = ? AND answered_at IS NOT NULL
@@ -104,6 +104,8 @@ const getMyProfile = async (req, res, next) => {
       },
       recentGames: history.map((g) => ({
         id: g.id,
+        mode: g.mode,
+        difficulty: g.difficulty,
         questionUrl: g.question_image_url,
         isCorrect: Boolean(g.is_correct),
         answerGiven: g.answer_given,

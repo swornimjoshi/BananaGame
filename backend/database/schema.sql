@@ -18,22 +18,31 @@ CREATE TABLE IF NOT EXISTS users (
   INDEX idx_username (username)
 ) ENGINE=InnoDB;
 
--- Refresh tokens (httpOnly cookie token hashes stored here)
+-- Refresh tokens (httpOnly cookie SHA-256 token hashes with family rotation & reuse detection)
 CREATE TABLE IF NOT EXISTS refresh_tokens (
   id INT AUTO_INCREMENT PRIMARY KEY,
   user_id INT NOT NULL,
   token_hash VARCHAR(64) NOT NULL,
+  family_id VARCHAR(36) NOT NULL,
+  replaced_by_hash VARCHAR(64) NULL,
+  revoked_at TIMESTAMP NULL,
+  revocation_reason VARCHAR(64) NULL,
   expires_at TIMESTAMP NOT NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  UNIQUE KEY uq_token_hash (token_hash),
   INDEX idx_user_id (user_id),
-  INDEX idx_token_hash (token_hash)
+  INDEX idx_family_id (family_id),
+  INDEX idx_expires_at (expires_at)
 ) ENGINE=InnoDB;
 
 -- Game sessions (solution stored server-side ONLY, never sent to client)
 CREATE TABLE IF NOT EXISTS game_sessions (
   id VARCHAR(36) PRIMARY KEY,
   user_id INT NOT NULL,
+  mode ENUM('classic', 'round', 'lives', 'practice') NOT NULL DEFAULT 'classic',
+  difficulty ENUM('easy', 'normal', 'hard') NOT NULL DEFAULT 'normal',
+  time_limit_ms INT UNSIGNED NULL DEFAULT 30000,
   question_image_url TEXT NOT NULL,
   solution TINYINT UNSIGNED NOT NULL COMMENT 'Digit 0-9, never exposed to client',
   started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -45,12 +54,16 @@ CREATE TABLE IF NOT EXISTS game_sessions (
   hints_used TINYINT UNSIGNED DEFAULT 0,
   is_expired BOOLEAN DEFAULT FALSE,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT chk_solution_range CHECK (solution BETWEEN 0 AND 9),
+  CONSTRAINT chk_answer_range CHECK (answer_given IS NULL OR answer_given BETWEEN 0 AND 9),
+  CONSTRAINT chk_hints_range CHECK (hints_used <= 3),
   INDEX idx_user_id (user_id),
   INDEX idx_started_at (started_at),
-  INDEX idx_answered_at (answered_at)
+  INDEX idx_answered_at (answered_at),
+  INDEX idx_user_mode_answered (user_id, mode, answered_at)
 ) ENGINE=InnoDB;
 
--- Aggregate user statistics (denormalized for fast leaderboard queries)
+-- Aggregate user statistics for competitive modes (practice mode excluded)
 CREATE TABLE IF NOT EXISTS user_stats (
   user_id INT PRIMARY KEY,
   total_score BIGINT DEFAULT 0,
