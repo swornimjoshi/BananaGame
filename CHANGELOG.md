@@ -23,3 +23,5 @@ All notable changes to Banana Math Challenge are documented in this file.
 - Migrated game timers to `Date.now()` timestamps with `visibilitychange`/`focus` synchronization.
 - Improved keyboard shortcuts, modal `Escape` handling, and React listener/timer cleanup.
 - Added comprehensive `.gitignore`, `.gitattributes`, and automated backend/frontend test suites.
+
+- Automated test suite verified: 14 backend tests + 5 frontend Vitest tests passing.
