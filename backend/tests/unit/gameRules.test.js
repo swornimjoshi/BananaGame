@@ -65,3 +65,4 @@ test('GameRules: Practice Mode yields 0 competitive score while Competitive Mode
   });
   assert.equal(wrongScore.scoreEarned, 0);
 });
+
